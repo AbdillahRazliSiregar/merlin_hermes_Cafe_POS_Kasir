@@ -630,10 +630,25 @@
     safeSet(DB_KEY, db);
   }
 
-  function saveDB(syncAction = null, syncPayload = null) {
+  function sanitizeForSheets(obj) {
+    // Hindari batas 50.000 karakter per sel Google Sheets untuk gambar base64 lokal
+    const clone = JSON.parse(JSON.stringify(obj));
+    if (Array.isArray(clone.products)) {
+      clone.products = clone.products.map(p => ({
+        ...p,
+        image: (typeof p.image === 'string' && p.image.startsWith('data:') && p.image.length > 35000) ? '' : (p.image || '')
+      }));
+    }
+    if (clone.settings && typeof clone.settings.qrisImageData === 'string' && clone.settings.qrisImageData.length > 35000) {
+      clone.settings.qrisImageData = '';
+    }
+    return clone;
+  }
+
+  function saveDB(syncAction = 'syncAll', syncPayload = null) {
     safeSet(DB_KEY, db);
     if (syncAction && db.settings.gasUploadUrl && db.settings.gasUploadUrl.startsWith('https://')) {
-      syncToSheets(syncAction, syncPayload || db);
+      syncToSheets(syncAction, sanitizeForSheets(syncPayload || db));
     }
   }
 
@@ -659,10 +674,11 @@
     }
     updateCloudBadge('syncing', 'Menyinkronkan...');
     try {
+      const safePayload = sanitizeForSheets(payload || db);
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action, payload })
+        body: JSON.stringify({ action, payload: safePayload })
       });
       const json = await res.json();
       if (json && json.ok) {
@@ -690,7 +706,19 @@
       const json = await res.json();
       if (json && json.ok && json.data) {
         if (Array.isArray(json.data.users) && json.data.users.length) db.users = json.data.users;
-        if (Array.isArray(json.data.products) && json.data.products.length) db.products = json.data.products;
+        if (Array.isArray(json.data.products) && json.data.products.length) {
+          const localImgMap = {};
+          db.products.forEach(p => { if (p.image) localImgMap[p.id] = p.image; });
+          const fallbackImg = db.products[0]?.image || '';
+          db.products = json.data.products.map(p => ({
+            ...p,
+            price: Number(p.price) || 0,
+            hpp: Number(p.hpp) || 0,
+            stock: Number(p.stock) || 0,
+            minStock: Number(p.minStock) || 5,
+            image: p.image || localImgMap[p.id] || fallbackImg
+          }));
+        }
         if (Array.isArray(json.data.transactions)) db.transactions = json.data.transactions;
         if (Array.isArray(json.data.expenses)) db.expenses = json.data.expenses;
         if (Array.isArray(json.data.stockLogs)) db.stockLogs = json.data.stockLogs;
